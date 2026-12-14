@@ -1,4 +1,9 @@
-import { ApiError, backoffMs, parseExpiry } from "./api.ts";
+import {
+  ApiError,
+  WidgetDeadlineError,
+  backoffMs,
+  parseExpiry,
+} from "./api.ts";
 import type { BudgetBody, SummaryBody } from "./format.ts";
 
 export interface Snapshot {
@@ -14,6 +19,8 @@ export interface Snapshot {
   summaryRange: string | null;
   /** Earliest retry after a failed summary request. */
   summaryRetryAt: number;
+  /** A widget ended before finishing the breakdown; an unrestricted pass may finish it. */
+  summaryDeferred: boolean;
   /** Automation token expiry, epoch ms. */
   expiresAt: number | null;
   /** Epoch ms of the last `/auth/me` read, successful or not. */
@@ -35,6 +42,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   summaryAt: null,
   summaryRange: null,
   summaryRetryAt: 0,
+  summaryDeferred: false,
   expiresAt: null,
   expiryCheckedAt: null,
   lastOK: null,
@@ -70,6 +78,8 @@ export interface RefreshOptions {
   /** Ignore both the fetch floor and the summary TTL. */
   force?: boolean;
   nowMs?: number;
+  /** A time-limited widget must not repeatedly bypass the shared fetch floor. */
+  allowDeferredSummary?: boolean;
 }
 
 function failureFrom(error: unknown): { message: string; fatal: boolean } {
@@ -100,9 +110,12 @@ export async function refresh(
   const rangeChanged =
     prev.summaryRange !== null && prev.summaryRange !== client.range;
   const throttled = !options.force && now < prev.nextFetch;
+  const canFinishSummary =
+    rangeChanged ||
+    (prev.summaryDeferred && options.allowDeferredSummary !== false);
   if (
     throttled &&
-    (!rangeChanged || prev.failures > 0 || now < prev.summaryRetryAt)
+    (!canFinishSummary || prev.failures > 0 || now < prev.summaryRetryAt)
   )
     return prev;
 
@@ -116,6 +129,7 @@ export async function refresh(
       next.failures = 0;
       next.nextFetch = now + MIN_FETCH_INTERVAL_MS;
     } catch (error) {
+      if (error instanceof WidgetDeadlineError) return prev;
       const failure = failureFrom(error);
       next.failures = prev.failures + 1;
       next.lastError = failure.message;
@@ -128,6 +142,7 @@ export async function refresh(
   // A range change invalidates the breakdown on its own: the cached numbers
   // cover a different window, however fresh they are.
   const summaryStale =
+    next.summaryDeferred ||
     next.summaryAt === null ||
     next.summaryRange !== client.range ||
     now - next.summaryAt > SUMMARY_TTL_MS;
@@ -137,9 +152,17 @@ export async function refresh(
       next.summaryAt = now;
       next.summaryRange = client.range;
       next.summaryRetryAt = 0;
+      next.summaryDeferred = false;
       if (throttled) next.lastError = null;
     } catch (error) {
+      if (error instanceof WidgetDeadlineError) {
+        // Keep any budget collected above; the widget's cutoff is not backoff.
+        return !throttled || !prev.summaryDeferred
+          ? { ...next, summaryDeferred: true }
+          : prev;
+      }
       const failure = failureFrom(error);
+      next.summaryDeferred = false;
       next.lastError = failure.message;
       next.summaryRetryAt = now + backoffMs(1);
       if (failure.fatal) {
@@ -163,6 +186,7 @@ export async function refresh(
       next.expiresAt = parseExpiry(me.automation_token_expires_at);
       next.expiryCheckedAt = now;
     } catch (error) {
+      if (error instanceof WidgetDeadlineError) return next;
       const failure = failureFrom(error);
       // Keep the stale expiry rather than dropping the warning entirely, but
       // let the next pass try again.
