@@ -13,6 +13,12 @@
 
 **Refresh** 使用 `⌘R`，落在最小间隔内时不发请求，会提示「已是最新」而不是静默无反应；**Force Refetch** 使用 `⌘⇧R`（绕过最小间隔与明细 TTL 重新拉取），**Open Console** 使用 `⌘O`。**Configure Extension** 打开扩展级偏好（token、阈值、区间、超时都在这一层）。
 
+## Widget
+
+在 Raycast 中运行 **Manage Widgets**，选中 **Kaon Usage** 并按回车，即可将卡片加到主搜索框。窄卡先显示今日花费，预算进度环沿用扩展的告警阈值。调宽或翻页可查看今日剩余预算（超出时显示超支金额），以及所选 Breakdown Range 的请求数和 Token 数。点击卡片或按回车可打开完整明细。
+
+卡片每 5 分钟刷新，与菜单栏和明细共用 token、缓存及请求退避。刷新失败时，保留的旧数字带有时钟标记，悬停可查看更新时间。首次使用时若缺少 token，可直接从卡片打开 **Configure Extension**。
+
 ## 配置 token
 
 1. 打开 <https://kaon-router-admin.kaonai.com>，进入侧边栏 **Automation Tokens**。

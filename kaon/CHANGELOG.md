@@ -1,5 +1,9 @@
 # Changelog
 
+## [Kaon Usage Widget] - {PR_MERGE_DATE}
+
+- Added a Root Search widget for daily spend, remaining budget, and request and token counts over the configured breakdown range. Select the card to open Kaon Usage.
+
 ## [Fix refresh gaps] - {PR_MERGE_DATE}
 
 - Changing Breakdown Range now refetches the breakdown immediately instead of
