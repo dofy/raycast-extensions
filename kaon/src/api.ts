@@ -78,65 +78,75 @@ export interface FetchLike {
   }>;
 }
 
+type ClientSettings = Pick<
+  KaonSettings,
+  "baseURL" | "requestTimeoutMs" | "summaryRange"
+> & {
+  /** Absolute deadline shared by all requests in a time-limited widget run. */
+  deadlineMs?: number;
+};
+
 async function request<T>(
   path: string,
   token: string,
-  settings: Pick<KaonSettings, "baseURL" | "requestTimeoutMs">,
+  settings: ClientSettings,
   fetchImpl: FetchLike,
 ): Promise<T> {
+  const remainingMs = (settings.deadlineMs ?? Infinity) - Date.now();
+  const timeoutMs = Math.min(remainingMs, settings.requestTimeoutMs);
+  const timeout = () =>
+    new ApiError({
+      message:
+        remainingMs <= settings.requestTimeoutMs
+          ? "widget refresh timed out"
+          : `timed out after ${Math.round(settings.requestTimeoutMs / 1000)}s`,
+      fatal: false,
+    });
+  if (timeoutMs <= 0) throw timeout();
   const controller = new AbortController();
-  // The abort is indistinguishable from a dropped connection once it reaches
-  // the catch, so the reason is recorded here. Reporting a timeout as
-  // "network unreachable" hides the Request Timeout preference entirely.
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, settings.requestTimeoutMs);
-  let response;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    response = await fetchImpl(`${settings.baseURL}${path}`, {
+    const response = await fetchImpl(`${settings.baseURL}${path}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
       signal: controller.signal,
     });
-  } catch {
-    throw new ApiError({
-      message: timedOut
-        ? `timed out after ${Math.round(settings.requestTimeoutMs / 1000)}s`
-        : "network unreachable",
-      fatal: false,
-    });
+    if (!response.ok) {
+      const failure = classifyStatus(response.status);
+      if (!failure.fatal) {
+        // Keep the status even if the optional error body cannot be read.
+        try {
+          failure.fatal = isStopSignal(await response.json());
+        } catch {
+          // The status already describes the failure.
+        }
+      }
+      throw new ApiError({
+        ...failure,
+        message: `${path}: ${failure.message}`,
+      });
+    }
+
+    try {
+      return (await response.json()) as T;
+    } catch {
+      if (controller.signal.aborted) throw timeout();
+      throw new ApiError({
+        message: `malformed JSON from ${path}`,
+        fatal: false,
+      });
+    }
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (controller.signal.aborted) throw timeout();
+    throw new ApiError({ message: "network unreachable", fatal: false });
   } finally {
     clearTimeout(timer);
-  }
-
-  if (!response.ok) {
-    const failure = classifyStatus(response.status);
-    let stop = failure.fatal;
-    if (!stop) {
-      // Read the body only to look for a stop signal; it is never shown.
-      try {
-        stop = isStopSignal(await response.json());
-      } catch {
-        stop = false;
-      }
-    }
-    throw new ApiError({ message: `${path}: ${failure.message}`, fatal: stop });
-  }
-
-  try {
-    return (await response.json()) as T;
-  } catch {
-    throw new ApiError({
-      message: `malformed JSON from ${path}`,
-      fatal: false,
-    });
   }
 }
 
 export function createClient(
   token: string,
-  settings: Pick<KaonSettings, "baseURL" | "requestTimeoutMs" | "summaryRange">,
+  settings: ClientSettings,
   fetchImpl: FetchLike = globalThis.fetch as unknown as FetchLike,
 ) {
   return {

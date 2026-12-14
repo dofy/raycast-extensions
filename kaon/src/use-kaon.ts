@@ -5,7 +5,7 @@ import { normalizeSettings } from "./settings.ts";
 import type { KaonSettings, SettingsInput } from "./settings.ts";
 import { clearFatal, refresh } from "./state.ts";
 import type { Snapshot } from "./state.ts";
-import { loadSnapshot, saveSnapshot } from "./store.ts";
+import { loadSnapshot, lockSnapshot, saveSnapshot } from "./store.ts";
 import { resolveToken } from "./token.ts";
 
 export interface KaonState {
@@ -26,7 +26,10 @@ function readSettings(): KaonSettings {
   return normalizeSettings(getPreferenceValues<SettingsInput>());
 }
 
-export function useKaon(): KaonState {
+export function useKaon({
+  intervalMs,
+  maxRunMs,
+}: { intervalMs?: number; maxRunMs?: number } = {}): KaonState {
   const [snapshot, setSnapshot] = useState<Snapshot>(() => loadSnapshot());
   const [isLoading, setIsLoading] = useState(true);
   const [setupError, setSetupError] = useState<string | null>(null);
@@ -46,14 +49,25 @@ export function useKaon(): KaonState {
       if (inFlight.current) return "busy" as const;
       inFlight.current = true;
       setIsLoading(true);
+      let release: (() => Promise<void>) | null = null;
       try {
         const resolved = readSettings();
         setSettings(resolved);
         const token = resolveToken(resolved);
-        const client = createClient(token, resolved);
+        const client = createClient(token, {
+          ...resolved,
+          deadlineMs:
+            maxRunMs === undefined ? undefined : Date.now() + maxRunMs,
+        });
+        release = await lockSnapshot();
+        if (!release) {
+          setSnapshot(loadSnapshot());
+          setSetupError(null);
+          return "busy" as const;
+        }
         const base = seed ? seed(loadSnapshot()) : loadSnapshot();
         const next = await refresh(client, base, { force });
-        saveSnapshot(next);
+        if (next !== base) saveSnapshot(next);
         setSnapshot(next);
         setSetupError(null);
         // `refresh` returns the snapshot it was given, unchanged, when the
@@ -70,16 +84,23 @@ export function useKaon(): KaonState {
         );
         return "error" as const;
       } finally {
-        inFlight.current = false;
-        setIsLoading(false);
+        try {
+          await release?.();
+        } finally {
+          inFlight.current = false;
+          setIsLoading(false);
+        }
       }
     },
-    [],
+    [maxRunMs],
   );
 
   useEffect(() => {
     void run(false);
-  }, [run]);
+    if (!intervalMs) return;
+    const timer = setInterval(() => void run(false), intervalMs);
+    return () => clearInterval(timer);
+  }, [run, intervalMs]);
 
   return {
     snapshot,

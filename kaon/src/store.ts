@@ -1,4 +1,6 @@
-import { Cache } from "@raycast/api";
+import { Cache, environment } from "@raycast/api";
+import { join } from "node:path";
+import { lock } from "proper-lockfile";
 import { EMPTY_SNAPSHOT } from "./state.ts";
 import type { Snapshot } from "./state.ts";
 
@@ -9,6 +11,20 @@ import type { Snapshot } from "./state.ts";
  */
 const cache = new Cache({ namespace: "kaon-router" });
 const KEY = "snapshot";
+
+// The widget and menu bar can wake in separate processes on the same tick.
+// Re-read the snapshot under the lock so both honor the same stop/backoff.
+export async function lockSnapshot() {
+  try {
+    return await lock(join(environment.supportPath, KEY), {
+      realpath: false,
+      retries: { retries: 8, minTimeout: 100, maxTimeout: 1000 },
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOCKED") return null;
+    throw error;
+  }
+}
 
 export function loadSnapshot(): Snapshot {
   const raw = cache.get(KEY);

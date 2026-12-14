@@ -51,7 +51,13 @@ export function spendRatio(budget: BudgetBody | null): number | null {
   if (!budget) return null;
   const spend = budget.personal_daily_spend_usd;
   const cap = budget.personal_daily_budget_usd;
-  if (typeof spend !== "number" || typeof cap !== "number" || cap <= 0)
+  if (
+    typeof spend !== "number" ||
+    !Number.isFinite(spend) ||
+    typeof cap !== "number" ||
+    !Number.isFinite(cap) ||
+    cap <= 0
+  )
     return null;
   return spend / cap;
 }
