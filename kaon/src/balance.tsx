@@ -5,6 +5,7 @@ import {
   MenuBarExtra,
   open,
   openExtensionPreferences,
+  showHUD,
 } from "@raycast/api";
 import {
   budgetLine,
@@ -21,6 +22,11 @@ import {
 import type { Severity, UsageRow } from "./format.ts";
 import { CONSOLE_URL } from "./links.ts";
 import { useKaon } from "./use-kaon.ts";
+import {
+  REFRESH_BUSY_DETAIL,
+  REFRESH_BUSY_TITLE,
+  reportRefreshBusy,
+} from "./refresh-feedback.ts";
 
 function tintFor(severity: Severity): Color | undefined {
   if (severity === "crit") return Color.Red;
@@ -31,6 +37,8 @@ function tintFor(severity: Severity): Color | undefined {
 export default function Command() {
   const { snapshot, settings, setupError, isLoading, reload, retryAfterStop } =
     useKaon();
+  const showBusy = () =>
+    showHUD(`${REFRESH_BUSY_TITLE}：${REFRESH_BUSY_DETAIL}`);
   const {
     budget,
     summary,
@@ -123,7 +131,7 @@ export default function Command() {
             <MenuBarExtra.Item
               title="Retry (Clear Stop State)"
               icon={Icon.ArrowClockwise}
-              onAction={() => void retryAfterStop()}
+              onAction={() => void reportRefreshBusy(retryAfterStop, showBusy)}
             />
           ) : null}
         </MenuBarExtra.Section>
@@ -214,7 +222,7 @@ export default function Command() {
           title="Force Refetch"
           icon={Icon.ArrowClockwise}
           shortcut={Keyboard.Shortcut.Common.Refresh}
-          onAction={() => void reload(true)}
+          onAction={() => void reportRefreshBusy(() => reload(true), showBusy)}
         />
         <MenuBarExtra.Item
           title="Configure Extension"

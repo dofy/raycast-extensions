@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ApiError,
+  WidgetDeadlineError,
   backoffMs,
   classifyStatus,
   createClient,
@@ -586,4 +587,121 @@ test("a failed range refresh backs off and retries without relabelling cached da
   assert.equal(recovered.summaryRetryAt, 0);
   assert.equal(recovered.lastError, null);
   assert.equal(recovering.calls.summary, 1);
+});
+
+function waitForAbort(signal) {
+  return new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), {
+      once: true,
+    });
+  });
+}
+
+test("widget budget cutoff does not block the following healthy foreground refresh", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const widget = createClient(
+    "synthetic",
+    {
+      baseURL: "https://example.test",
+      requestTimeoutMs: 15000,
+      deadlineMs: 1200,
+      summaryRange: "7d",
+    },
+    async (_url, { signal }) => waitForAbort(signal),
+  );
+  const pass = refresh(widget, EMPTY_SNAPSHOT, { allowDeferredSummary: false });
+  t.mock.timers.tick(200);
+  const skipped = await pass;
+  assert.equal(skipped, EMPTY_SNAPSHOT);
+  const foreground = stubClient();
+  const healthy = await refresh(foreground.client, skipped);
+  assert.equal(foreground.calls.budget, 1);
+  assert.equal(healthy.budget, BUDGET);
+  assert.equal(healthy.failures, 0);
+});
+
+test("widget summary cutoff preserves good budget and an unrestricted pass can finish the summary", async () => {
+  const now = 2000;
+  const widget = stubClient({
+    summary: async () => {
+      throw new WidgetDeadlineError();
+    },
+  });
+  const partial = await refresh(widget.client, EMPTY_SNAPSHOT, {
+    nowMs: now,
+    allowDeferredSummary: false,
+  });
+  assert.equal(partial.budget, BUDGET);
+  assert.equal(partial.lastOK, now);
+  assert.equal(partial.nextFetch, now + MIN_FETCH_INTERVAL_MS);
+  assert.equal(partial.lastError, null);
+  assert.equal(partial.summaryRetryAt, 0);
+  assert.equal(partial.summaryDeferred, true);
+  assert.equal(widget.calls.authMe, 0);
+
+  const repeatedWidget = stubClient();
+  assert.equal(
+    await refresh(repeatedWidget.client, partial, {
+      nowMs: now + 1,
+      allowDeferredSummary: false,
+    }),
+    partial,
+  );
+  assert.deepEqual(repeatedWidget.calls, { budget: 0, summary: 0, authMe: 0 });
+  const foreground = stubClient();
+  const finished = await refresh(foreground.client, partial, {
+    nowMs: now + 2,
+  });
+  assert.deepEqual(foreground.calls, { budget: 0, summary: 1, authMe: 0 });
+  assert.equal(finished.summary, SUMMARY);
+  assert.equal(finished.summaryDeferred, false);
+});
+
+test("a request timeout shorter than the widget deadline still sets ordinary backoff", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const client = createClient(
+    "synthetic",
+    {
+      baseURL: "https://example.test",
+      requestTimeoutMs: 1000,
+      deadlineMs: 3500,
+      summaryRange: "7d",
+    },
+    async (_url, { signal }) => waitForAbort(signal),
+  );
+  const pass = refresh(client, EMPTY_SNAPSHOT);
+  t.mock.timers.tick(1000);
+  const failed = await pass;
+  assert.equal(failed.lastError, "timed out after 1s");
+  assert.equal(failed.nextFetch, 1000 + backoffMs(1));
+  assert.equal(failed.failures, 1);
+});
+
+test("a widget still honors a real stop response and never reads its body for 429", async () => {
+  const calls = [];
+  const client = createClient(
+    "synthetic",
+    {
+      baseURL: "https://example.test",
+      requestTimeoutMs: 15000,
+      deadlineMs: Date.now() + 5000,
+      summaryRange: "7d",
+    },
+    async (url) => {
+      calls.push(url);
+      return {
+        ok: false,
+        status: 429,
+        json: async () => {
+          assert.fail("No body needed");
+        },
+      };
+    },
+  );
+  const stopped = await refresh(client, EMPTY_SNAPSHOT, {
+    allowDeferredSummary: false,
+  });
+  assert.equal(stopped.fatal, "/users/me/budget: 429 throttled");
+  assert.equal(await refresh(client, stopped, { force: true }), stopped);
+  assert.equal(calls.length, 1);
 });

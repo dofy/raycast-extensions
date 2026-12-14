@@ -7,6 +7,7 @@ import { clearFatal, refresh } from "./state.ts";
 import type { Snapshot } from "./state.ts";
 import { loadSnapshot, lockSnapshot, saveSnapshot } from "./store.ts";
 import { resolveToken } from "./token.ts";
+import type { RefreshResult } from "./refresh-feedback.ts";
 
 export interface KaonState {
   snapshot: Snapshot;
@@ -16,10 +17,8 @@ export interface KaonState {
   setupError: string | null;
   isLoading: boolean;
   /** Distinguishes a throttled pass from a busy or failed refresh. */
-  reload: (
-    force?: boolean,
-  ) => Promise<"refreshed" | "throttled" | "busy" | "error">;
-  retryAfterStop: () => Promise<void>;
+  reload: (force?: boolean) => Promise<RefreshResult>;
+  retryAfterStop: () => Promise<RefreshResult>;
 }
 
 function readSettings(): KaonSettings {
@@ -66,7 +65,10 @@ export function useKaon({
           return "busy" as const;
         }
         const base = seed ? seed(loadSnapshot()) : loadSnapshot();
-        const next = await refresh(client, base, { force });
+        const next = await refresh(client, base, {
+          force,
+          allowDeferredSummary: maxRunMs === undefined,
+        });
         if (next !== base) saveSnapshot(next);
         setSnapshot(next);
         setSetupError(null);
@@ -110,8 +112,6 @@ export function useKaon({
     // `force` already bypasses both the fetch floor and the breakdown TTL, so
     // nothing is dropped up front: a failed refetch keeps the last good numbers.
     reload: (force = false) => run(force),
-    retryAfterStop: async () => {
-      await run(true, clearFatal);
-    },
+    retryAfterStop: () => run(true, clearFatal),
   };
 }

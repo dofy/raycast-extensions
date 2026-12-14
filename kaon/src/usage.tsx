@@ -22,6 +22,11 @@ import {
 import type { BudgetBody, Severity, UsageRow } from "./format.ts";
 import { CONSOLE_URL, TOKENS_URL } from "./links.ts";
 import { useKaon } from "./use-kaon.ts";
+import {
+  REFRESH_BUSY_DETAIL,
+  REFRESH_BUSY_TITLE,
+  reportRefreshBusy,
+} from "./refresh-feedback.ts";
 
 function tintFor(severity: Severity): Color | undefined {
   if (severity === "crit") return Color.Red;
@@ -168,8 +173,15 @@ export default function Command() {
   // A plain refresh inside the fetch floor issues no request at all, which is
   // indistinguishable from "the numbers did not move" unless it is said out
   // loud. Force Refetch is the way past it, so the toast names it.
+  const showBusy = () =>
+    showToast({
+      style: Toast.Style.Failure,
+      title: REFRESH_BUSY_TITLE,
+      message: REFRESH_BUSY_DETAIL,
+    });
+
   const refreshNow = async () => {
-    const result = await reload(false);
+    const result = await reportRefreshBusy(() => reload(false), showBusy);
     if (result !== "throttled") return;
     await showToast({
       style: Toast.Style.Success,
@@ -196,13 +208,13 @@ export default function Command() {
         title="Force Refetch"
         icon={Icon.Repeat}
         shortcut={{ modifiers: ["cmd", "shift"], key: "r" }}
-        onAction={() => void reload(true)}
+        onAction={() => void reportRefreshBusy(() => reload(true), showBusy)}
       />
       {fatal ? (
         <Action
           title="Retry (Clear Stop State)"
           icon={Icon.Redo}
-          onAction={() => void retryAfterStop()}
+          onAction={() => void reportRefreshBusy(retryAfterStop, showBusy)}
         />
       ) : null}
       <Action.OpenInBrowser

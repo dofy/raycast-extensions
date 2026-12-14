@@ -17,6 +17,14 @@ export class ApiError extends Error {
   }
 }
 
+/** The caller's widget run ended, not a transport or server failure. */
+export class WidgetDeadlineError extends Error {
+  constructor() {
+    super("widget refresh timed out");
+    this.name = "WidgetDeadlineError";
+  }
+}
+
 /**
  * Never put a response body in a user-visible string: it is control-plane data.
  * Only the status code and a fixed label are reported.
@@ -95,13 +103,12 @@ async function request<T>(
   const remainingMs = (settings.deadlineMs ?? Infinity) - Date.now();
   const timeoutMs = Math.min(remainingMs, settings.requestTimeoutMs);
   const timeout = () =>
-    new ApiError({
-      message:
-        remainingMs <= settings.requestTimeoutMs
-          ? "widget refresh timed out"
-          : `timed out after ${Math.round(settings.requestTimeoutMs / 1000)}s`,
-      fatal: false,
-    });
+    remainingMs <= settings.requestTimeoutMs
+      ? new WidgetDeadlineError()
+      : new ApiError({
+          message: `timed out after ${Math.round(settings.requestTimeoutMs / 1000)}s`,
+          fatal: false,
+        });
   if (timeoutMs <= 0) throw timeout();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -127,7 +134,9 @@ async function request<T>(
     }
 
     try {
-      return (await response.json()) as T;
+      const body = (await response.json()) as T;
+      if (controller.signal.aborted) throw timeout();
+      return body;
     } catch {
       if (controller.signal.aborted) throw timeout();
       throw new ApiError({
@@ -136,7 +145,8 @@ async function request<T>(
       });
     }
   } catch (error) {
-    if (error instanceof ApiError) throw error;
+    if (error instanceof ApiError || error instanceof WidgetDeadlineError)
+      throw error;
     if (controller.signal.aborted) throw timeout();
     throw new ApiError({ message: "network unreachable", fatal: false });
   } finally {

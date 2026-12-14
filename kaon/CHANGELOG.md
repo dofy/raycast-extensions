@@ -1,5 +1,10 @@
 # Changelog
 
+## [Keep widget refresh limits local] - {PR_MERGE_DATE}
+
+- A Root Search widget deadline no longer delays normal menu or usage refreshes.
+- Manual refresh and retry now say when another refresh is already in progress.
+
 ## [Kaon Usage Widget] - {PR_MERGE_DATE}
 
 - Added a Root Search widget for daily spend, remaining budget, and request and token counts over the configured breakdown range. Select the card to open Kaon Usage.
